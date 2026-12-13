@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>USAMA MIND AI V2</title>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#030811;color:#e8fbff;font-family:Arial}
+header{text-align:center;padding:22px;background:#081827;border-bottom:1px solid #00dfff}
+h1{color:#00eaff;letter-spacing:3px;margin:0}
+main{max-width:700px;margin:auto;padding:15px}
+.panel{background:#0a1929;border:1px solid #08718a;border-radius:16px;padding:15px;margin:14px 0}
+h3{color:#00eaff}
+video{width:100%;border-radius:12px;background:#000;transform:scaleX(-1)}
+button{padding:12px 16px;margin:5px;border-radius:9px;border:1px solid #00dcff;background:#073b50;color:white;font-weight:bold}
+.status{color:#36edb4}
+.big{font-size:26px;color:#00eaff}
+#log{height:110px;overflow:auto;font-size:13px;line-height:1.8;color:#b9dbe8}
+#cursor{position:fixed;z-index:9999;width:23px;height:23px;border:2px solid #00efff;border-radius:50%;box-shadow:0 0 15px #00efff;pointer-events:none;display:none;transform:translate(-50%,-50%)}
+#cursor:after{content:"";position:absolute;inset:6px;background:#00efff;border-radius:50%}
+#target{color:#38f5b5}
+</style>
+</head>
+<body>
+<div id="cursor"></div>
+<header>
+<h1>USAMA MIND AI</h1>
+<p>NEURAL INTERFACE • VERSION 2.0</p>
+<div class="status" id="system">SYSTEM READY</div>
+</header>
+<main>
+<section class="panel">
+<h3>01 / CAMERA & EYE TRACKING</h3>
+<video id="video" autoplay muted playsinline></video>
+<p>Camera: <span id="cam" class="status">OFF</span></p>
+<p>Face: <span id="face">Waiting</span></p>
+<p>Blinks: <span class="big" id="count">0</span></p>
+<p>Gaze target: <span id="target">None</span></p>
+<button onclick="startCamera()">START CAMERA</button>
+<button onclick="stopCamera()">STOP CAMERA</button><button onclick="calibrateEyes()">CALIBRATE EYES</button>
+</section>
+<section class="panel">
+<h3>02 / BLINK COMMANDS</h3>
+<p>Single blink: Select highlighted button/link</p>
+<p>Double blink: Back action (browser history)</p>
+<p>Long blink: Toggle eye-selection pause</p>
+<p class="status" id="gesture">Waiting for gesture...</p>
+</section>
+<section class="panel">
+<h3>03 / VOICE CONTROL</h3>
+<p id="voiceStatus">Voice standby</p>
+<button onclick="startVoice()">START VOICE</button>
+<button onclick="stopVoice()">STOP VOICE</button>
+<p>Commands: open camera, scroll down, scroll up, go home, hello.</p>
+</section>
+<section class="panel">
+<h3>04 / AI RESPONSE</h3>
+<div class="big" id="response">HELLO USAMA</div>
+<p id="detail">Your V2 system is ready.</p>
+</section>
+<section class="panel">
+<h3>05 / ACTIVITY LOG</h3>
+<div id="log">System initialized.</div>
+<button onclick="document.getElementById('log').innerHTML='Log cleared.'">CLEAR LOG</button>
+</section>
+</main>
+<script>
+const video=document.getElementById('video');
+const cursor=document.getElementById('cursor');
+let stream=null,mesh=null,voice=null;
+let count=0,closedAt=0,lastBlink=0,blinkTimer=null;
+let paused=false,processing=false,lastTarget=null;
+function log(s){
+ let l=document.getElementById('log');
+ l.innerHTML+='<br>› '+new Date().toLocaleTimeString()+' — '+s;
+ l.scrollTop=l.scrollHeight;
+}
+function say(s){
+ document.getElementById('response').textContent=s;
+ document.getElementById('detail').textContent=s;
+ log(s);
+ if('speechSynthesis' in window){
+  speechSynthesis.cancel();
+  let u=new SpeechSynthesisUtterance(s);
+  u.lang='en-US';speechSynthesis.speak(u);
+ }
+}
+function blinkAction(duration){
+ count++;
+ document.getElementById('count').textContent=count;
+ let now=Date.now();
+ if(duration>=700){
+  clearTimeout(blinkTimer);
+  blinkTimer=null;
+  paused=!paused;
+  cursor.style.display=paused?'none':'block';
+  document.getElementById('gesture').textContent=
+   paused?'Eye selection paused':'Eye selection active';
+  say(paused?'Eye selection paused':'Eye selection resumed');
+  lastBlink=now;
+  return;
+ }
+ if(now-lastBlink<450){
+  clearTimeout(blinkTimer);
+  blinkTimer=null;
+  lastBlink=0;
+  document.getElementById('gesture').textContent='DOUBLE BLINK: BACK';
+  log('Double blink detected');
+  if(history.length>1)history.back();
+  else say('No previous page');
+ }else{
+  lastBlink=now;
+  blinkTimer=setTimeout(()=>{
+   blinkTimer=null;
+   document.getElementById('gesture').textContent='SINGLE BLINK: SELECT';
+   const el=document.elementFromPoint(gazeX,gazeY);
+   if(el){
+    const target=el.closest('button,a,[role="button"]');
+    if(target && !target.disabled){
+     target.click();
+     log('Selected: '+(target.innerText||target.tagName));
+    }else say('No selectable button at gaze position');
+   }
+  },450);
+ }
+}
+let gazeX=window.innerWidth/2,gazeY=window.innerHeight/2;
+let eyeCenterX=.5,eyeCenterY=.5,latestEyeX=.5,latestEyeY=.5;
+function calibrateEyes(){
+ eyeCenterX=latestEyeX;
+ eyeCenterY=latestEyeY;
+ gazeX=innerWidth/2;
+ gazeY=innerHeight/2;
+ document.getElementById('gesture').textContent='EYE CALIBRATION SAVED';
+ say('Eye calibration complete. Keep your head straight.');
+}
+async function startCamera(){
+ if(stream)return;
+ try{
+  stream=await navigator.mediaDevices.getUserMedia({
+   video:{facingMode:'user',width:640,height:480},audio:false
+  });
+  video.srcObject=stream;
+  await video.play();
+  document.getElementById('cam').textContent='ON';
+  document.getElementById('system').textContent='CAMERA ACTIVE';
+  mesh=new FaceMesh({locateFile:f=>
+   'https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/'+f});
+  mesh.setOptions({
+   maxNumFaces:1,refineLandmarks:true,
+   minDetectionConfidence:.6,minTrackingConfidence:.6
+  });
+  mesh.onResults(results=>{
+   const faces=results.multiFaceLandmarks;
+   if(!faces||!faces.length){
+    document.getElementById('face').textContent='Not detected';
+    cursor.style.display='none';
+    return;
+   }
+   document.getElementById('face').textContent='DETECTED';
+   const p=faces[0];
+   if(p[468]&&p[473]){
+    // Iris position relative to eye corners
+    const hx1=(p[468].x-p[33].x)/(p[133].x-p[33].x);
+    const hx2=(p[473].x-p[362].x)/(p[263].x-p[362].x);
+    const hx=(hx1+hx2)/2;
+
+    // Iris position relative to eyelids
+    const vy1=(p[468].y-p[159].y)/(p[145].y-p[159].y);
+    const vy2=(p[473].y-p[386].y)/(p[374].y-p[386].y);
+    const vy=(vy1+vy2)/2;
+
+    // Save live iris position
+    latestEyeX=hx;
+    latestEyeY=vy;
+
+    // Calibrated eye-only mapping
+    // Stable eye-only cursor with dead zone
+    let dx=(hx-eyeCenterX)*1.8;
+    let dy=(vy-eyeCenterY)*1.8;
+
+    const deadZone=0.035;
+    dx=Math.abs(dx)<deadZone?0:
+       Math.sign(dx)*(Math.abs(dx)-deadZone);
+    dy=Math.abs(dy)<deadZone?0:
+       Math.sign(dy)*(Math.abs(dy)-deadZone);
+
+    dx=Math.max(-0.48,Math.min(0.48,dx));
+    dy=Math.max(-0.40,Math.min(0.40,dy));
+
+    const tx=innerWidth/2-dx*innerWidth;
+    const ty=innerHeight/2+dy*innerHeight;
+
+    // Strong smoothing to reduce shaking
+    gazeX=gazeX*0.94+tx*0.06;
+    gazeY=gazeY*0.94+ty*0.06;
+
+    if(Math.abs(tx-gazeX)<2) gazeX=tx;
+    if(Math.abs(ty-gazeY)<2) gazeY=ty;
+
+    if(!paused){
+     cursor.style.display='block';
+     cursor.style.left=gazeX+'px';
+     cursor.style.top=gazeY+'px';
+     const el=document.elementFromPoint(gazeX,gazeY);
+     const t=el?.closest('button,a,[role="button"]');
+     const name=t?(t.innerText||t.tagName):'None';
+     document.getElementById('target').textContent=name;
+    }
+   }
+   const d=(a,b)=>Math.hypot(p[a].x-p[b].x,p[a].y-p[b].y);
+   const left=(d(160,144)+d(158,153))/(2*d(33,133));
+   const right=(d(385,380)+d(387,373))/(2*d(362,263));
+   const ear=(left+right)/2;
+   if(ear<.17&&!closedAt)closedAt=Date.now();
+   if(ear>.23&&closedAt){
+    const duration=Date.now()-closedAt;
+    closedAt=0;
+    blinkAction(duration);
+   }
+  });
+  processFrames();
+  say('Camera and eye tracking active');
+ }catch(e){
+  stream=null;
+  say('Camera permission or connection error');
+  log(e.message);
+ }
+}
+async function processFrames(){
+ if(!stream||!mesh)return;
+ if(video.readyState>=2&&!processing){
+  processing=true;
+  try{await mesh.send({image:video})}catch(e){}
+  processing=false;
+ }
+ if(stream)requestAnimationFrame(processFrames);
+}
+function stopCamera(){
+ if(stream)stream.getTracks().forEach(t=>t.stop());
+ stream=null;mesh=null;video.srcObject=null;
+ cursor.style.display='none';
+ document.getElementById('cam').textContent='OFF';
+ document.getElementById('face').textContent='Waiting';
+ document.getElementById('system').textContent='SYSTEM READY';
+ log('Camera stopped');
+}
+function startVoice(){
+ const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+ if(!SR){say('Voice recognition not supported in this browser');return;}
+ if(voice)return;
+ voice=new SR();
+ voice.lang='en-US';voice.continuous=true;voice.interimResults=false;
+ voice.onresult=e=>{
+  const c=e.results[e.results.length-1][0].transcript.toLowerCase();
+  log('Voice: '+c);command(c);
+ };
+ voice.onerror=e=>log('Voice error: '+e.error);
+ voice.onend=()=>{
+  voice=null;
+  document.getElementById('voiceStatus').textContent='Voice stopped';
+ };
+ voice.start();
+ document.getElementById('voiceStatus').textContent='LISTENING';
+ say('Voice control activated');
+}
+function stopVoice(){
+ if(voice){let v=voice;voice=null;v.stop();}
+ document.getElementById('voiceStatus').textContent='Voice standby';
+}
+function command(c){
+ if(c.includes('open camera')||c.includes('start camera')){
+  startCamera();say('Opening camera');
+ }else if(c.includes('stop camera')){
+  stopCamera();say('Camera stopped');
+ }else if(c.includes('scroll down')){
+  scrollBy({top:400,behavior:'smooth'});say('Scrolling down');
+ }else if(c.includes('scroll up')){
+  scrollBy({top:-400,behavior:'smooth'});say('Scrolling up');
+ }else if(c.includes('go home')){
+  scrollTo({top:0,behavior:'smooth'});say('Going home');
+ }else if(c.includes('hello')||c.includes('assalam')){
+  say('Assalamualaikum Usama. Ready.');
+ }else say('Command not recognized');
+}
+</script>
+</body>
+</html>

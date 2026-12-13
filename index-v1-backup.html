@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>USAMA MIND AI</title>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#050a13;color:#eafaff;font-family:Arial,sans-serif}
+header{text-align:center;padding:25px 12px;background:#091725;border-bottom:1px solid #00d9ff55}
+h1{color:#00e5ff;letter-spacing:3px;margin:0}
+header p{color:#8aaab9;font-size:12px}
+main{max-width:650px;margin:auto;padding:16px}
+.panel{background:#0c1928;border:1px solid #17445a;border-radius:17px;padding:16px;margin-bottom:15px;box-shadow:0 0 20px #00cfff0c}
+h3{color:#00d9ff;margin-top:0}
+video{width:100%;border-radius:12px;background:#000;transform:scaleX(-1)}
+button{background:#073b50;color:white;border:1px solid #00cfff;border-radius:10px;padding:13px 16px;margin:5px;font-weight:bold}
+button:active{background:#087d99}
+.status{color:#39f5b2;font-size:13px}
+#log{height:110px;overflow:auto;color:#b8dce9;font-size:13px;line-height:1.7}
+.big{font-size:27px;color:#00e5ff}
+footer{text-align:center;color:#63808e;font-size:11px;padding:20px}
+</style>
+</head>
+<body>
+<header>
+<h1>USAMA MIND AI</h1>
+<p>HANDS-FREE INTELLIGENT CONTROL SYSTEM</p>
+<div class="status" id="status">SYSTEM STANDBY</div>
+</header>
+<main>
+<section class="panel">
+<h3>01 / EYE TRACKING</h3>
+<video id="video" autoplay muted playsinline></video>
+<p>Camera: <span id="camStatus" class="status">OFF</span></p>
+<p>Face: <span id="faceStatus">Not detected</span></p>
+<p>Blink count: <span class="big" id="blinks">0</span></p>
+<button onclick="startCamera()">START CAMERA</button>
+<button onclick="stopCamera()">STOP CAMERA</button>
+</section>
+<section class="panel">
+<h3>02 / VOICE COMMAND</h3>
+<p id="voiceStatus" class="status">Voice system ready</p>
+<button onclick="startVoice()">START VOICE</button>
+<button onclick="stopVoice()">STOP VOICE</button>
+<p>Try saying: Open camera, stop camera, scroll down, scroll up, go home.</p>
+</section>
+<section class="panel">
+<h3>03 / AI RESPONSE</h3>
+<div class="big" id="response">HELLO USAMA</div>
+<p id="detail">Your hands-free system is ready.</p>
+</section>
+<section class="panel">
+<h3>04 / SYSTEM ACTIVITY</h3>
+<div id="log">System initialized...</div>
+<button onclick="clearLog()">CLEAR LOG</button>
+</section>
+</main>
+<footer>USAMA MIND AI • EXPERIMENTAL PROTOTYPE • V1.0</footer>
+
+<script>
+const video=document.getElementById('video');
+let stream=null,mesh=null,voice=null,blinkCount=0;
+let eyesClosed=false,lastBlink=0,processing=false;
+
+function log(msg){
+ const box=document.getElementById('log');
+ box.innerHTML+=`<br>› ${new Date().toLocaleTimeString()} — ${msg}`;
+ box.scrollTop=box.scrollHeight;
+}
+function say(msg){
+ document.getElementById('response').textContent=msg;
+ document.getElementById('detail').textContent=msg;
+ if('speechSynthesis' in window){
+  speechSynthesis.cancel();
+  let u=new SpeechSynthesisUtterance(msg);
+  u.lang='en-US';speechSynthesis.speak(u);
+ }
+ log(msg);
+}
+function clearLog(){document.getElementById('log').textContent='Activity cleared.';}
+
+async function startCamera(){
+ if(stream)return;
+ try{
+  stream=await navigator.mediaDevices.getUserMedia({
+   video:{facingMode:'user',width:640,height:480},audio:false
+  });
+  video.srcObject=stream;
+  await video.play();
+  document.getElementById('camStatus').textContent='ON';
+  document.getElementById('status').textContent='CAMERA ACTIVE';
+  log('Camera started');
+  if(!window.FaceMesh){
+   say('Face tracking library not loaded. Check internet.');
+   return;
+  }
+  mesh=new FaceMesh({locateFile:f=>
+   `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${f}`});
+  mesh.setOptions({
+   maxNumFaces:1,refineLandmarks:true,
+   minDetectionConfidence:.5,minTrackingConfidence:.5
+  });
+  mesh.onResults(results=>{
+   const faces=results.multiFaceLandmarks;
+   if(!faces||!faces.length){
+    document.getElementById('faceStatus').textContent='Not detected';
+    return;
+   }
+   document.getElementById('faceStatus').textContent='Detected';
+   const p=faces[0];
+   function dist(a,b){
+    return Math.hypot(p[a].x-p[b].x,p[a].y-p[b].y);
+   }
+   const left=(dist(160,144)+dist(158,153))/(2*dist(33,133));
+   const right=(dist(385,380)+dist(387,373))/(2*dist(362,263));
+   const ear=(left+right)/2;
+   if(ear<.18&&!eyesClosed){
+    eyesClosed=true;
+   }else if(ear>.23&&eyesClosed){
+    eyesClosed=false;
+    const now=Date.now();
+    if(now-lastBlink>350){
+     blinkCount++;
+     document.getElementById('blinks').textContent=blinkCount;
+     log('Blink detected');
+     lastBlink=now;
+    }
+   }
+  });
+  processFrames();
+ }catch(e){
+  say('Camera permission required.');
+  log(e.message);
+  stream=null;
+ }
+}
+async function processFrames(){
+ if(!stream||!mesh)return;
+ if(video.readyState>=2&&!processing){
+  processing=true;
+  try{await mesh.send({image:video});}
+  catch(e){}
+  processing=false;
+ }
+ if(stream)requestAnimationFrame(processFrames);
+}
+function stopCamera(){
+ if(stream)stream.getTracks().forEach(t=>t.stop());
+ stream=null;mesh=null;video.srcObject=null;
+ document.getElementById('camStatus').textContent='OFF';
+ document.getElementById('faceStatus').textContent='Not detected';
+ document.getElementById('status').textContent='SYSTEM STANDBY';
+ log('Camera stopped');
+}
+function startVoice(){
+ const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+ if(!SR){say('Voice recognition is not supported. Try Chrome.');return;}
+ if(voice)return;
+ voice=new SR();
+ voice.lang='en-US';
+ voice.continuous=true;
+ voice.interimResults=false;
+ voice.onresult=e=>{
+  const command=e.results[e.results.length-1][0].transcript.toLowerCase();
+  log('Heard: '+command);
+  handleCommand(command);
+ };
+ voice.onerror=e=>log('Voice error: '+e.error);
+ voice.onend=()=>{
+  voice=null;
+  document.getElementById('voiceStatus').textContent='Voice stopped';
+ };
+ voice.start();
+ document.getElementById('voiceStatus').textContent='Listening...';
+ say('Voice control activated');
+}
+function stopVoice(){
+ if(voice){const v=voice;voice=null;v.stop();}
+ document.getElementById('voiceStatus').textContent='Voice stopped';
+}
+function handleCommand(c){
+ if(c.includes('open camera')||c.includes('start camera')){
+  startCamera();say('Opening camera');
+ }else if(c.includes('stop camera')){
+  stopCamera();say('Camera stopped');
+ }else if(c.includes('scroll down')){
+  window.scrollBy({top:450,behavior:'smooth'});say('Scrolling down');
+ }else if(c.includes('scroll up')){
+  window.scrollBy({top:-450,behavior:'smooth'});say('Scrolling up');
+ }else if(c.includes('go home')){
+  window.scrollTo({top:0,behavior:'smooth'});say('Going home');
+ }else if(c.includes('hello')||c.includes('assalam')){
+  say('Hello Usama. I am ready.');
+ }else{
+  say('Command not recognized');
+ }
+}
+</script>
+</body>
+</html>
